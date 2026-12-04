@@ -10,49 +10,9 @@ if (!host) {
 }
 
 let client = null;
-let reconnectTimer = null;
-let reconnectAttempt = 0;
 let connecting = false;
 let stopping = false;
-
-const BASE_RECONNECT_DELAY = 5000;
-const MAX_RECONNECT_DELAY = 60000;
-
-function scheduleReconnect(reason) {
-  if (stopping || reconnectTimer) return;
-
-  if (reason) {
-    console.warn('[GalacticGuard] Connection lost:', reason);
-  }
-
-  const delay = Math.min(
-    MAX_RECONNECT_DELAY,
-    BASE_RECONNECT_DELAY * (2 ** Math.min(reconnectAttempt, 4))
-  );
-  reconnectAttempt += 1;
-  connecting = false;
-
-  // Set the timer BEFORE closing the old client. close() can emit another
-  // event synchronously, and that event must not schedule a second retry.
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    connect();
-  }, delay);
-
-  const oldClient = client;
-  client = null;
-  if (oldClient) {
-    try {
-      oldClient.close();
-    } catch {
-      // The connection may already be closed.
-    }
-  }
-
-  console.warn(
-    `[GalacticGuard] Retrying in ${Math.round(delay / 1000)} seconds (attempt ${reconnectAttempt}).`
-  );
-}
+let connectionEnded = false;
 
 function connect() {
   if (stopping || connecting || client) return;
@@ -66,17 +26,16 @@ function connect() {
       host,
       port,
       username,
-      // Server Bedrock version confirmed by user.
       version: '1.26.45',
       offline: process.env.BEDROCK_OFFLINE_MODE === 'true',
-      // Keep the configured external Bedrock port.
       followPort: false,
       pingTimeout: 20000,
       connectTimeout: 30000,
     });
   } catch (error) {
     console.error('[GalacticGuard] Could not create Bedrock client:', error);
-    scheduleReconnect(error.message);
+    connecting = false;
+    process.exitCode = 1;
     return;
   }
 
@@ -89,11 +48,8 @@ function connect() {
   bot.on('spawn', () => {
     console.log('[GalacticGuard] Bot spawned in the world.');
     connecting = false;
-    reconnectAttempt = 0;
   });
 
-  // Event-driven social activity: greet players and answer when addressed.
-  // This does not send periodic fake movement or keep the server awake.
   let lastReplyAt = 0;
 
   function sendChat(message) {
@@ -143,28 +99,33 @@ function connect() {
     sendChat(reply);
   });
 
+  function endConnection(reason) {
+    if (connectionEnded) return;
+    connectionEnded = true;
+    connecting = false;
+    if (client === bot) client = null;
+    console.warn('[GalacticGuard] Connection ended:', reason);
+    console.warn('[GalacticGuard] Automatic reconnect is disabled. Start the server through Dawn, then restart this Railway service manually.');
+  }
+
   bot.on('disconnect', (packet) => {
     console.warn('[GalacticGuard] Server disconnected the bot:', packet);
-    scheduleReconnect('server disconnected the bot');
+    endConnection('server disconnected the bot');
   });
 
   bot.on('close', () => {
-    console.warn('[GalacticGuard] Connection closed.');
-    scheduleReconnect('connection closed');
+    endConnection('connection closed');
   });
 
   bot.on('error', (error) => {
     console.error('[GalacticGuard] Bedrock connection error:', error);
-    scheduleReconnect(error.message || 'Bedrock connection error');
+    endConnection(error.message || 'Bedrock connection error');
   });
 }
 
 process.on('SIGTERM', () => {
   console.log('[GalacticGuard] Stopping...');
   stopping = true;
-  if (reconnectTimer) clearTimeout(reconnectTimer);
-  reconnectTimer = null;
-
   const oldClient = client;
   client = null;
   if (oldClient) {
@@ -178,7 +139,6 @@ process.on('SIGTERM', () => {
 
 process.on('SIGINT', () => {
   stopping = true;
-  if (reconnectTimer) clearTimeout(reconnectTimer);
   if (client) {
     try {
       client.close();
