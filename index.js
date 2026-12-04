@@ -66,7 +66,8 @@ function connect() {
       host,
       port,
       username,
-      // Let bedrock-protocol detect the server version from its advertisement.
+      // Server Bedrock version confirmed by user.
+      version: '1.26.45',
       offline: process.env.BEDROCK_OFFLINE_MODE === 'true',
       // Keep the configured external Bedrock port.
       followPort: false,
