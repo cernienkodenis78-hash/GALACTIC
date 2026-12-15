@@ -1,0 +1,13 @@
+{
+  "name": "galacticvibes-bedrock-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A simple Minecraft Bedrock companion bot for GalacticVibes",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "bedrock-protocol": "3.62.0"
+  }
+}
