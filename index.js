@@ -1,11 +1,25 @@
 const bedrock = require('bedrock-protocol');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const host = process.env.MC_HOST;
 const port = Number(process.env.MC_PORT || 19132);
 const username = process.env.BOT_USERNAME || 'GalacticGuard';
+const version = process.env.MC_VERSION || '1.26.45';
+
+// Use a Railway Volume mounted at /data to keep Microsoft/Xbox tokens
+// between deployments. The folder can be changed with MC_PROFILES_FOLDER.
+const profilesFolder = path.resolve(process.env.MC_PROFILES_FOLDER || '/data/.minecraft');
 
 if (!host) {
   console.error('Missing MC_HOST environment variable.');
+  process.exit(1);
+}
+
+try {
+  fs.mkdirSync(profilesFolder, { recursive: true });
+} catch (error) {
+  console.error('[GalacticGuard] Cannot create auth cache folder:', error.message);
   process.exit(1);
 }
 
@@ -32,8 +46,6 @@ function scheduleReconnect(reason) {
   reconnectAttempt += 1;
   connecting = false;
 
-  // Set the timer BEFORE closing the old client. close() can emit another
-  // event synchronously, and that event must not schedule a second retry.
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connect();
@@ -59,6 +71,7 @@ function connect() {
 
   connecting = true;
   console.log(`Starting GalacticGuard for ${host}:${port} as ${username}`);
+  console.log(`[GalacticGuard] Microsoft/Xbox authentication enabled. Auth cache: ${profilesFolder}`);
 
   let bot;
   try {
@@ -66,10 +79,19 @@ function connect() {
       host,
       port,
       username,
-      // Server Bedrock version confirmed by user.
-      version: '1.26.45',
-      offline: process.env.BEDROCK_OFFLINE_MODE === 'true',
-      // Keep the configured external Bedrock port.
+      version,
+      offline: false,
+      profilesFolder,
+      onMsaCode: (data) => {
+        console.log('[GalacticGuard] Microsoft sign-in is required.');
+        if (data?.verification_uri) {
+          console.log(`[GalacticGuard] Open this official Microsoft page: ${data.verification_uri}`);
+        }
+        if (data?.user_code) {
+          console.log(`[GalacticGuard] Enter this one-time code: ${data.user_code}`);
+        }
+        console.log('[GalacticGuard] Complete sign-in yourself. Never share your password or one-time code in chat.');
+      },
       followPort: false,
       pingTimeout: 20000,
       connectTimeout: 30000,
@@ -83,7 +105,7 @@ function connect() {
   client = bot;
 
   bot.on('join', () => {
-    console.log('[GalacticGuard] Connected to the Bedrock server.');
+    console.log('[GalacticGuard] Authenticated and connected to the Bedrock server.');
   });
 
   bot.on('spawn', () => {
@@ -92,8 +114,6 @@ function connect() {
     reconnectAttempt = 0;
   });
 
-  // Event-driven social activity: greet players and answer when addressed.
-  // This does not send periodic fake movement or keep the server awake.
   let lastReplyAt = 0;
 
   function sendChat(message) {
@@ -144,8 +164,15 @@ function connect() {
   });
 
   bot.on('disconnect', (packet) => {
-    console.warn('[GalacticGuard] Server disconnected the bot:', packet);
-    scheduleReconnect('server disconnected the bot');
+    const detail = typeof packet === 'string' ? packet : JSON.stringify(packet);
+    console.warn('[GalacticGuard] Server disconnected the bot:', detail);
+
+    if (/already logged in/i.test(detail)) {
+      console.error('[GalacticGuard] This Microsoft/Xbox account is already online. Log it out from the other Minecraft session, then restart this service.');
+      stopping = true;
+      return;
+    }
+    scheduleReconnect(detail || 'server disconnected the bot');
   });
 
   bot.on('close', () => {
