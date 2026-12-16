@@ -115,10 +115,14 @@ function connect() {
   });
 
   let lastReplyAt = 0;
+  const greetedPlayers = new Map();
+  const GREET_COOLDOWN_MS = 10 * 60 * 1000;
+  const MAX_CHAT_LENGTH = 180;
 
   function sendChat(message) {
     if (!client || client !== bot) return;
     try {
+      const safeMessage = String(message).slice(0, MAX_CHAT_LENGTH);
       bot.queue('text', {
         needs_translation: false,
         category: 'authored',
@@ -127,28 +131,41 @@ function connect() {
         announcement: 'announcement',
         type: 'chat',
         source_name: username,
-        message,
+        message: safeMessage,
         xuid: '0',
         platform_chat_id: '',
         has_filtered_message: false,
         filtered_message: ''
       });
-      console.log('[GalacticGuard] Chat:', message);
+      console.log('[GalacticGuard] Chat message sent.');
     } catch (error) {
       console.warn('[GalacticGuard] Could not send chat message:', error.message);
     }
   }
 
   bot.on('add_player', (packet) => {
-    const playerName = packet.username;
+    const playerName = String(packet?.username || '').trim();
     if (!playerName || playerName === username) return;
+
+    const now = Date.now();
+    const lastGreetedAt = greetedPlayers.get(playerName) || 0;
+    if (now - lastGreetedAt < GREET_COOLDOWN_MS) return;
+
+    greetedPlayers.set(playerName, now);
+    // Keep the in-memory cache bounded on busy servers.
+    if (greetedPlayers.size > 500) {
+      const oldestName = greetedPlayers.keys().next().value;
+      greetedPlayers.delete(oldestName);
+    }
+
+    console.log(`[GalacticGuard] Player appeared: ${playerName}`);
     sendChat(`Привіт, ${playerName}! Я GalacticGuard 🌌`);
   });
 
   bot.on('text', (packet) => {
     if (!packet || !packet.source_name || packet.source_name === username) return;
     const message = String(packet.message || '');
-    if (!/galacticguard|галактик/i.test(message)) return;
+    if (message.length > 300 || !/galacticguard|галактик/i.test(message)) return;
 
     const now = Date.now();
     if (now - lastReplyAt < 20000) return;
