@@ -1,198 +1,37 @@
-const bedrock = require('bedrock-protocol');
-
-const HOST = (process.env.MC_HOST || 'emeraldgate.progamer.me').trim();
-const PORT = Number(process.env.MC_PORT || 49723);
-const BOT_NAME = (process.env.BOT_NAME || 'RailwayBot_1').trim();
-const CLIENT_VERSION = '1.26.45.1';
-
-const NORMAL_RECONNECT_DELAY = 12_000;
-const DUPLICATE_NAME_RECONNECT_DELAY = 30_000;
-
-let client = null;
-let reconnectTimer = null;
-let stopping = false;
-let attempt = 0;
-let closingClient = false;
-let nextReconnectDelay = NORMAL_RECONNECT_DELAY;
-
-if (!HOST) {
-  console.error('[NEXOR] MC_HOST is empty.');
-  process.exit(1);
-}
-
-if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
-  console.error('[NEXOR] MC_PORT must be a valid port number.');
-  process.exit(1);
-}
-
-if (!BOT_NAME) {
-  console.error('[NEXOR] BOT_NAME is empty.');
-  process.exit(1);
-}
-
-function scheduleReconnectAfterClose() {
-  if (stopping || reconnectTimer || client || closingClient) return;
-
-  const delay = nextReconnectDelay;
-  console.log(`[NEXOR] Повторне підключення через ${delay / 1000} секунд...`);
-
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    nextReconnectDelay = NORMAL_RECONNECT_DELAY;
-    connect();
-  }, delay);
-}
-
-function requestReconnect(reason, delay = NORMAL_RECONNECT_DELAY) {
-  if (stopping) return;
-
-  // Ignore duplicate kick/error/close notifications for the same connection.
-  if (closingClient || reconnectTimer) return;
-
-  nextReconnectDelay = delay;
-  console.log(`[NEXOR] З'єднання завершується: ${reason}`);
-
-  if (!client) {
-    scheduleReconnectAfterClose();
-    return;
-  }
-
-  closingClient = true;
-
-  try {
-    // A new client is not created until this client's "close" event arrives.
-    client.close();
-  } catch (error) {
-    console.error('[NEXOR] Помилка під час закриття клієнта:', error?.message || error);
-    // Do not start another client while the previous socket's state is unknown.
-  }
-}
-
-function getDisconnectText(reason) {
-  if (typeof reason === 'string') return reason;
-  if (reason && typeof reason === 'object') {
-    return [
-      reason.message,
-      reason.reason,
-      reason.filteredMessage,
-      JSON.stringify(reason)
-    ].filter(Boolean).join(' ');
-  }
-  return String(reason ?? '');
-}
-
-function connect() {
-  if (stopping || client || closingClient || reconnectTimer) return;
-
-  attempt += 1;
-  console.log('----------------------------------------');
-  console.log(`[NEXOR] Спроба №${attempt}`);
-  console.log(`[NEXOR] Ціль: ${HOST}:${PORT}`);
-  console.log(`[NEXOR] Ім'я користувача: ${BOT_NAME}`);
-  console.log(`[NEXOR] Версія клієнта: ${CLIENT_VERSION}`);
-  console.log('[NEXOR] Підключення без автентифікації Xbox Live...');
-
-  let current;
-
-  try {
-    current = bedrock.createClient({
-      host: HOST,
-      port: PORT,
-      username: BOT_NAME,
-      offline: true,
-      skipPing: true,
-      version: CLIENT_VERSION
-    });
-
-    client = current;
-
-    current.on('connect', () => {
-      console.log('[NEXOR] Мережеве з’єднання встановлено.');
-    });
-
-    current.on('join', () => {
-      console.log('[NEXOR] Отримано пакет приєднання.');
-    });
-
-    current.on('spawn', () => {
-      console.log('[NEXOR] БОТ У ГРІ — успішно з’явився у світі.');
-    });
-
-    current.on('kick', (reason) => {
-      const message = getDisconnectText(reason);
-      console.log('[NEXOR] Сервер відхилив/виключив бота:', reason);
-
-      if (/already logged in|вже увійшов у систему|already connected|duplicate/i.test(message)) {
-        requestReconnect('Конфлікт імені гравця', DUPLICATE_NAME_RECONNECT_DELAY);
-      } else {
-        requestReconnect('Відключення сервером', NORMAL_RECONNECT_DELAY);
-      }
-    });
-
-    current.on('error', (error) => {
-      console.error('[NEXOR] Помилка клієнта:', error?.message || error);
-      requestReconnect('Помилка з’єднання', NORMAL_RECONNECT_DELAY);
-    });
-
-    current.on('close', (reason) => {
-      if (client !== current) return;
-
-      const message = getDisconnectText(reason) || 'З’єднання закрито';
-      console.log(`[NEXOR] З’єднання закрито: ${message}`);
-
-      client = null;
-      closingClient = false;
-
-      // If the server reports a duplicate username in the close reason,
-      // use the longer cooldown even if the kick event was not emitted.
-      if (/already logged in|вже увійшов у систему|already connected|duplicate/i.test(message)) {
-        nextReconnectDelay = DUPLICATE_NAME_RECONNECT_DELAY;
-      }
-
-      scheduleReconnectAfterClose();
-    });
-  } catch (error) {
-    console.error('[NEXOR] Не вдалося створити клієнт:', error?.message || error);
-
-    // No client was successfully assigned, so it is safe to schedule a retry.
-    client = null;
-    closingClient = false;
-    nextReconnectDelay = NORMAL_RECONNECT_DELAY;
-    scheduleReconnectAfterClose();
-  }
-}
-
-function shutdown(signal) {
-  if (stopping) return;
-  stopping = true;
-
-  console.log(`[NEXOR] Отримано ${signal}; завершення роботи.`);
-
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-
-  if (client && !closingClient) {
-    closingClient = true;
-    try {
-      client.close();
-    } catch (error) {
-      console.error('[NEXOR] Помилка закриття:', error?.message || error);
-    }
-  }
-}
-
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
-
-process.on('unhandledRejection', (error) => {
-  console.error('[NEXOR] Необроблена помилка Promise:', error?.message || error);
-});
-
-console.log('========================================');
-console.log('              NEXOR AI BOT');
-console.log('         Minecraft Bedrock Edition');
-console.log('========================================');
-
-connect();
+'use strict';
+const bedrock=require('bedrock-protocol'),http=require('node:http'),crypto=require('node:crypto');
+const HOST=(process.env.MC_HOST||'emeraldgate.progamer.me').trim(),MC_PORT=Number(process.env.MC_PORT||49723),BOT_NAME=(process.env.BOT_NAME||'RailwayBot_1').trim(),CLIENT_VERSION='1.26.45',PORT=Number(process.env.PORT||3000),PANEL_USER=process.env.PANEL_USER||'admin',PANEL_PASSWORD=process.env.PANEL_PASSWORD||'';
+const NORMAL=12000,DUPLICATE=30000;let client=null,timer=null,wanted=true,connecting=false,connectedAt=null,lastError='',lastEvent='Панель запущена',attempt=0,closing=false;const history=[];
+function log(message){const x={time:new Date().toISOString(),message:String(message)};history.unshift(x);if(history.length>60)history.pop();lastEvent=x.message;console.log('[NEXOR AFK] '+x.message)}
+function snapshot(){return{botName:BOT_NAME,host:HOST,port:MC_PORT,version:CLIENT_VERSION,state:client&&connectedAt?'online':connecting?'connecting':wanted?'reconnecting':'offline',online:Boolean(client&&connectedAt),wantedOnline:wanted,uptimeSeconds:connectedAt?Math.floor((Date.now()-connectedAt)/1000):0,attempts:attempt,lastError,lastEvent,history}}
+function clearTimer(){if(timer)clearTimeout(timer);timer=null}
+function schedule(delay=NORMAL){if(!wanted||timer||client||connecting)return;log('Повторна спроба через '+Math.round(delay/1000)+' с.');timer=setTimeout(()=>{timer=null;connect()},delay)}
+function connect(){if(!wanted||client||connecting||timer)return;if(!HOST||!Number.isInteger(MC_PORT)||MC_PORT<1||MC_PORT>65535){lastError='Перевір MC_HOST та MC_PORT';log(lastError);return}attempt++;connecting=true;closing=false;log('Підключення '+HOST+':'+MC_PORT+' як '+BOT_NAME+' (Bedrock '+CLIENT_VERSION+'), спроба №'+attempt);let current;
+try{current=bedrock.createClient({host:HOST,port:MC_PORT,username:BOT_NAME,offline:true,skipPing:true,version:CLIENT_VERSION});client=current;
+current.on('connect',()=>{connecting=false;log('Мережеве з’єднання встановлено.')});current.on('join',()=>log('Сервер прийняв пакет приєднання.'));
+current.on('spawn',()=>{connecting=false;connectedAt=Date.now();lastError='';log('Бот у світі — AFK активний.')});
+current.on('kick',reason=>{const msg=typeof reason==='string'?reason:JSON.stringify(reason||{});lastError=msg;current.__delay=/already logged in|вже увійшов у систему|already connected|duplicate/i.test(msg)?DUPLICATE:NORMAL;log('Сервер відхилив бота: '+msg);if(client===current&&!closing){closing=true;try{current.close()}catch(_){}}});
+current.on('error',err=>{lastError=err?.message||String(err);log('Помилка Minecraft: '+lastError)});
+current.on('close',reason=>{if(client!==current)return;client=null;connectedAt=null;connecting=false;closing=false;log('З’єднання закрито: '+(typeof reason==='string'?reason:reason?.message||'З’єднання закрито'));if(wanted)schedule(current.__delay||NORMAL)});
+}catch(err){client=null;connecting=false;lastError=err.message||String(err);log('Не вдалося створити клієнт: '+lastError);if(wanted)schedule(NORMAL)}}
+function start(){if(wanted&&(client||connecting||timer))return;wanted=true;clearTimer();log('Команда запуску.');connect()}
+function stop(){wanted=false;clearTimer();log('Команда зупинки.');if(client&&!closing){closing=true;try{client.close()}catch(_){}}else if(!client){connecting=false;connectedAt=null}}
+function reconnect(){wanted=true;clearTimer();log('Перепідключення вручну.');if(client){const old=client;old.__delay=1500;closing=true;try{old.close()}catch(_){if(client===old){client=null;connectedAt=null;connecting=false;closing=false;schedule(1500)}}}else{connecting=false;connect()}}
+const PAGE='<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NEXOR AFK</title><style>
+:root{color-scheme:dark;--bg:#090e1b;--panel:#121d30;--line:#293b58;--muted:#91a4c2;--cyan:#62dfdf;--green:#43d6a0}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 15% 0%,#1a2b50,transparent 43%),var(--bg);color:#eff5ff;font:15px system-ui,Segoe UI,sans-serif}main{max-width:900px;margin:auto;padding:28px 16px}.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}.brand{display:flex;gap:12px;align-items:center}.logo{width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,#8b9bff,#56dadd);display:grid;place-items:center;color:#09101d;font-weight:900;font-size:22px}h1{font-size:20px;letter-spacing:.1em;margin:0}.sub,.muted,.label{color:var(--muted);font-size:12px}.hero{background:linear-gradient(135deg,#1a2b49,#111b2e);border:1px solid #344b70;border-radius:22px;padding:24px}.herohead{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}.eyebrow{color:var(--cyan);font-size:11px;letter-spacing:.16em;font-weight:700}.hero h2{font-size:28px;margin:7px 0}.status{border:1px solid var(--line);border-radius:99px;padding:8px 12px;font-size:12px;white-space:nowrap}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#8290a8;margin-right:7px}.dot.on{background:var(--green);box-shadow:0 0 12px var(--green)}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}button{border:0;border-radius:11px;padding:12px 16px;font-weight:700;cursor:pointer;background:linear-gradient(135deg,#94a4ff,#61dddd);color:#08111f}button.secondary{background:#293a56;color:#eff5ff;border:1px solid #435777}button.stop{background:#492a3b;color:#ffe4ed;border:1px solid #77455b}button:disabled{opacity:.4;cursor:not-allowed}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:14px 0}.card,.section{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px}.value{font-size:19px;font-weight:700;margin-top:7px;overflow-wrap:anywhere}.section{margin-top:14px}.section h3{font-size:14px;margin:0 0 12px}.row{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #26344a}.row:last-child{border:0}.row span{color:var(--muted)}.logs{display:grid;gap:7px;max-height:270px;overflow:auto}.log{background:#0a1220;border:1px solid #1f2c42;border-radius:9px;padding:9px;font-size:12px}.log time{color:#8195b5;margin-right:8px}.foot{text-align:center;color:#687d9d;font-size:11px;margin-top:18px}@media(max-width:600px){.grid{grid-template-columns:1fr 1fr}.herohead{flex-direction:column}.hero h2{font-size:23px}}
+</style></head><body><main><header class="top"><div class="brand"><div class="logo">N</div><div><h1>NEXOR AFK</h1><div class="sub">MINECRAFT BEDROCK • CONTROL CENTER</div></div></div><div class="sub">RAILWAY CLOUD</div></header>
+<section class="hero"><div class="herohead"><div><div class="eyebrow">AFK BOT • ONE INSTANCE</div><h2 id="name">RailwayBot_1</h2><div class="muted" id="target">Завантаження…</div></div><div class="status"><i class="dot" id="dot"></i><span id="state">Завантаження</span></div></div><div class="actions"><button id="start" onclick="act('start')">▶ Запустити</button><button id="stop" class="stop" onclick="act('stop')">■ Зупинити</button><button class="secondary" onclick="act('reconnect')">↻ Перепідключити</button></div></section>
+<div class="grid"><div class="card"><div class="label">Час у грі</div><div class="value" id="uptime">—</div></div><div class="card"><div class="label">Спроби входу</div><div class="value" id="attempts">0</div></div><div class="card"><div class="label">Версія Bedrock</div><div class="value" id="version">—</div></div></div>
+<section class="section"><h3>Підключення</h3><div class="row"><span>Сервер</span><b id="host">—</b></div><div class="row"><span>Порт</span><b id="port">—</b></div><div class="row"><span>Остання подія</span><b id="event">—</b></div><div class="row"><span>Остання помилка</span><b id="error">Немає</b></div></section>
+<section class="section"><h3>Журнал подій</h3><div class="logs" id="logs">Очікування…</div></section><div class="foot">NEXOR AFK • Railway • Оновлення кожні 3 секунди</div></main>
+<script>
+const $=id=>document.getElementById(id);function dur(s){if(!s)return'0 хв';return Math.floor(s/3600)+' год '+Math.floor(s%3600/60)+' хв '+s%60+' с'}
+async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error();const d=await r.json();$('name').textContent=d.botName;$('target').textContent=d.host+':'+d.port;$('host').textContent=d.host;$('port').textContent=d.port;$('version').textContent=d.version;$('uptime').textContent=dur(d.uptimeSeconds);$('attempts').textContent=d.attempts;$('event').textContent=d.lastEvent;$('error').textContent=d.lastError||'Немає';$('state').textContent=({online:'У грі',connecting:'Підключення',reconnecting:'Очікування входу',offline:'Вимкнено'})[d.state]||d.state;$('dot').className='dot'+(d.online?' on':'');$('start').disabled=d.wantedOnline;$('stop').disabled=!d.wantedOnline;$('logs').innerHTML=d.history.map(x=>'<div class="log"><time>'+new Date(x.time).toLocaleTimeString('uk-UA')+'</time>'+String(x.message).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))+'</div>').join('')}catch(e){$('state').textContent='Панель недоступна'}}
+async function act(a){document.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fetch('/api/'+a,{method:'POST'})}catch(e){}setTimeout(refresh,700)}refresh();setInterval(refresh,3000);
+</script></body></html>';
+function equal(a,b){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&crypto.timingSafeEqual(x,y)}
+function authorized(req){const h=req.headers.authorization||'';if(!h.startsWith('Basic '))return false;let v;try{v=Buffer.from(h.slice(6),'base64').toString('utf8')}catch(_){return false}return equal(v,PANEL_USER+':'+PANEL_PASSWORD)}
+const server=http.createServer((req,res)=>{if(req.url==='/health'){res.writeHead(200,{'content-type':'text/plain'});return res.end('ok')}if(!PANEL_PASSWORD){res.writeHead(503);return res.end('Set PANEL_PASSWORD in Railway Variables.')}if(!authorized(req)){res.writeHead(401,{'www-authenticate':'Basic realm="NEXOR AFK Panel", charset="UTF-8"'});return res.end('Потрібна авторизація.')}if(req.method==='GET'&&req.url==='/'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});return res.end(PAGE)}if(req.method==='GET'&&req.url==='/api/status'){res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});return res.end(JSON.stringify(snapshot()))}if(req.method==='POST'&&req.url==='/api/start'){start();res.writeHead(202);return res.end('{"ok":true}')}if(req.method==='POST'&&req.url==='/api/stop'){stop();res.writeHead(202);return res.end('{"ok":true}')}if(req.method==='POST'&&req.url==='/api/reconnect'){reconnect();res.writeHead(202);return res.end('{"ok":true}')}res.writeHead(404);res.end('Not found')});
+server.listen(PORT,'0.0.0.0',()=>{log('Вебпанель слухає порт '+PORT+'.');connect()});
+function shutdown(signal){wanted=false;clearTimer();log('Отримано '+signal+', завершення.');if(client&&!closing){closing=true;try{client.close()}catch(_){}}server.close();setTimeout(()=>process.exit(0),1200).unref()}
+process.on('SIGTERM',()=>shutdown('SIGTERM'));process.on('SIGINT',()=>shutdown('SIGINT'));process.on('unhandledRejection',err=>{lastError=err?.message||String(err);log('Необроблена помилка: '+lastError)});
