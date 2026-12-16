@@ -1,6 +1,6 @@
 'use strict';
 const bedrock=require('bedrock-protocol'),http=require('node:http'),crypto=require('node:crypto');
-const HOST=(process.env.MC_HOST||'emeraldgate.progamer.me').trim(),MC_PORT=Number(process.env.MC_PORT||49723),BOT_NAME=(process.env.BOT_NAME||'RailwayBot_1').trim(),CLIENT_VERSION='1.26.45',PORT=Number(process.env.PORT||3000),PANEL_USER=process.env.PANEL_USER||'admin',PANEL_PASSWORD=process.env.PANEL_PASSWORD||'';
+const HOST=(process.env.MC_HOST||'emeraldgate.progamer.me').trim(),MC_PORT=Number(process.env.MC_PORT||49723),BOT_NAME=(process.env.BOT_NAME||'RailwayBot_1').trim(),CLIENT_VERSION=(process.env.MC_VERSION||'1.26.45.1').trim(),PORT=Number(process.env.PORT||3000),PANEL_USER=process.env.PANEL_USER||'admin',PANEL_PASSWORD=process.env.PANEL_PASSWORD||'';
 const NORMAL=12000,DUPLICATE=30000;let client=null,timer=null,wanted=true,connecting=false,connectedAt=null,lastError='',lastEvent='Панель запущена',attempt=0,closing=false;const history=[];
 function log(message){const x={time:new Date().toISOString(),message:String(message)};history.unshift(x);if(history.length>60)history.pop();lastEvent=x.message;console.log('[NEXOR AFK] '+x.message)}
 function snapshot(){return{botName:BOT_NAME,host:HOST,port:MC_PORT,version:CLIENT_VERSION,state:client&&connectedAt?'online':connecting?'connecting':wanted?'reconnecting':'offline',online:Boolean(client&&connectedAt),wantedOnline:wanted,uptimeSeconds:connectedAt?Math.floor((Date.now()-connectedAt)/1000):0,attempts:attempt,lastError,lastEvent,history}}
